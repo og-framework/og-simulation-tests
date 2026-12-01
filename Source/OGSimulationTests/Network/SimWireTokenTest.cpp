@@ -17,7 +17,7 @@ consteval simWireToken::Token sixFieldToken(uint8_t correction, uint8_t ring, ui
 		simWireToken::tokenOf({ { "ro", roster }, { "ck", clock } }) });
 }
 
-static_assert(simWireToken::kSimFragment.view() == "c15.r3.b3.e1",
+static_assert(simWireToken::kSimFragment.view() == "c15.r3.b3.e2",
 	"og-session-runtime task 21: og-simulation's wire-token fragment is c<correction>.r<ring>.b<bundle>.e<envelope> "
 	"from its own four version constants. A version bump changes this string and the game's whole-token pin.");
 
@@ -41,7 +41,7 @@ static_assert(simWireToken::join({ simWireToken::tokenOf({ { "c", 1 } }), simWir
 
 TEST_CASE("SimWireToken.TheSimFragmentIsTheFourOgSimulationVersions", "[Network][SimWireToken]")
 {
-	CHECK(std::string(simWireToken::kSimFragment.view()) == "c15.r3.b3.e1");
+	CHECK(std::string(simWireToken::kSimFragment.view()) == "c15.r3.b3.e2");
 	CHECK(simWireTokenTest::sixFieldToken(255, 255, 255, 255, 255, 255).view().size() < simWireToken::kCapacity);
 }
 

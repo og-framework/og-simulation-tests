@@ -180,7 +180,7 @@ struct GoldenVector
 	std::vector<uint8_t> bytes;
 };
 
-const std::array<Route, 10> kExpectedRoutes = {{
+const std::array<Route, 12> kExpectedRoutes = {{
 	{SimLane::SimInput, kUp},
 	{SimLane::SimRelay, kDown},
 	{SimLane::SimState, kDown},
@@ -191,6 +191,8 @@ const std::array<Route, 10> kExpectedRoutes = {{
 	{SimLane::Control, kDown},
 	{SimLane::Control, kDown},
 	{SimLane::Control, kDown},
+	{SimLane::Control, kUp},
+	{SimLane::Control, kDown},
 }};
 
 Route routeOf(SimMessageKind kind)
@@ -198,15 +200,18 @@ Route routeOf(SimMessageKind kind)
 	return kExpectedRoutes[static_cast<size_t>(kind) - 1u];
 }
 
-const char* const kSetHex = "01 01 02  03 03 01 10 00 00 00 AA BB  05 03 02 11 00 00 00 01 02 12 00 00 00 03 04";
-const char* const kRingHex = "01 02 04  03 01 20 00 00 00 02 CC DD";
-const char* const kCorrectionHex = "01 03 02 0F  30 00 00 00 2F 00 00 00 01 02 03 04";
-const char* const kClockHex = "01 04 78 56 34 12";
-const char* const kSnapshotHex = "01 07 01 01 05 00 02 01 00 FF 02 01 00";
-const char* const kAddHex = "01 07 01 02 06 00 03 02 01";
-const char* const kRemoveHex = "01 07 01 03 07 00 02 01";
-const char* const kFloorHex = "01 08 06";
-const char* const kTierHex = "01 09 02";
+const char* const kSetHex = "02 01 02  03 03 01 10 00 00 00 AA BB  05 03 02 11 00 00 00 01 02 12 00 00 00 03 04";
+const char* const kRingHex = "02 02 04  03 01 20 00 00 00 02 CC DD";
+const char* const kCorrectionHex = "02 03 02 0F  30 00 00 00 2F 00 00 00 01 02 03 04";
+const char* const kClockHex = "02 04 78 56 34 12";
+const char* const kSnapshotHex = "02 07 01 01 05 00 02 01 00 FF 02 01 00";
+const char* const kAddHex = "02 07 01 02 06 00 03 02 01";
+const char* const kRemoveHex = "02 07 01 03 07 00 02 01";
+const char* const kFloorHex = "02 08 06";
+const char* const kTierHex = "02 09 02";
+const char* const kJoinHex = "02 0B 01 01 01";
+const char* const kLeaveHex = "02 0B 01 02 02";
+const char* const kLocalRefusalHex = "02 0C 01 01 03 05";
 
 std::vector<GoldenVector> goldenVectors()
 {
@@ -220,6 +225,9 @@ std::vector<GoldenVector> goldenVectors()
 		{"Roster.Remove", SimMessageKind::Roster, hex(kRemoveHex)},
 		{"RelayFloor", SimMessageKind::RelayFloor, hex(kFloorHex)},
 		{"ConnectionTier", SimMessageKind::ConnectionTier, hex(kTierHex)},
+		{"LocalPlayerRequest.Join", SimMessageKind::LocalPlayerRequest, hex(kJoinHex)},
+		{"LocalPlayerRequest.Leave", SimMessageKind::LocalPlayerRequest, hex(kLeaveHex)},
+		{"LocalPlayerRefusal", SimMessageKind::LocalPlayerRefusal, hex(kLocalRefusalHex)},
 	};
 }
 
@@ -230,7 +238,7 @@ std::vector<uint8_t> kindVector(SimMessageKind kind)
 		if (golden.kind == kind)
 			return golden.bytes;
 	}
-	return {0x01u, static_cast<uint8_t>(kind)};
+	return {0x02u, static_cast<uint8_t>(kind)};
 }
 
 EnvComposite makeState(int32_t x)
@@ -408,7 +416,7 @@ TEST_CASE("SimEnvelope.TheReservedKindsAreRefusedAsKindOnTheirOwnRoute", "[WireF
 	for (const SimMessageKind kind : {SimMessageKind::ClockPing, SimMessageKind::ClockPong, SimMessageKind::ArrivalMarginSignal})
 	{
 		const Route route = routeOf(kind);
-		const Decoded decoded = decodeAll(route.lane, route.direction, {0x01u, static_cast<uint8_t>(kind), 0x00u, 0x01u});
+		const Decoded decoded = decodeAll(route.lane, route.direction, {0x02u, static_cast<uint8_t>(kind), 0x00u, 0x01u});
 		const int kindNumber = static_cast<int>(kind);
 		CAPTURE(kindNumber);
 		CHECK(decoded.refusal == DecodeRefusal::Kind);
@@ -441,7 +449,7 @@ TEST_CASE("SimEnvelope.RosterGoldenVectorsTravelByteForByteInKind7", "[WireForma
 		std::array<std::byte, 64> out{};
 		const size_t used = simEnvelope::writeRoster(out, toBytes(roster));
 		REQUIRE(used == roster.size() + 2u);
-		std::vector<uint8_t> expected = {0x01u, 0x07u};
+		std::vector<uint8_t> expected = {0x02u, 0x07u};
 		expected.insert(expected.end(), roster.begin(), roster.end());
 		CHECK(toU8(std::span<const std::byte>(out.data(), used)) == expected);
 
@@ -451,16 +459,107 @@ TEST_CASE("SimEnvelope.RosterGoldenVectorsTravelByteForByteInKind7", "[WireForma
 		if (rosterCase.envelopeVerdict == DecodeRefusal::None)
 			CHECK(decoded.body == roster);
 	}
-	CHECK(hex(kSnapshotHex) == hex("01 07  01 01 05 00 02 01 00 FF 02 01 00"));
-	CHECK(hex(kAddHex) == hex("01 07  01 02 06 00 03 02 01"));
-	CHECK(hex(kRemoveHex) == hex("01 07  01 03 07 00 02 01"));
+	CHECK(hex(kSnapshotHex) == hex("02 07  01 01 05 00 02 01 00 FF 02 01 00"));
+	CHECK(hex(kAddHex) == hex("02 07  01 02 06 00 03 02 01"));
+	CHECK(hex(kRemoveHex) == hex("02 07  01 03 07 00 02 01"));
+}
+
+TEST_CASE("SimEnvelope.LocalPlayerGoldenVectorsTravelByteForByteInKinds11And12", "[WireFormat]")
+{
+	struct LocalCase
+	{
+		SimMessageKind kind;
+		const char* body;
+		DecodeRefusal envelopeVerdict;
+	};
+	const std::array<LocalCase, 10> cases = {{
+		{SimMessageKind::LocalPlayerRequest, "01 01 01", DecodeRefusal::None},
+		{SimMessageKind::LocalPlayerRequest, "01 02 02", DecodeRefusal::None},
+		{SimMessageKind::LocalPlayerRequest, "01 00 09", DecodeRefusal::None},
+		{SimMessageKind::LocalPlayerRequest, "02 01", DecodeRefusal::None},
+		{SimMessageKind::LocalPlayerRequest, "01 01", DecodeRefusal::Truncated},
+		{SimMessageKind::LocalPlayerRequest, "01 01 01 00", DecodeRefusal::Overlong},
+		{SimMessageKind::LocalPlayerRefusal, "01 01 03 05", DecodeRefusal::None},
+		{SimMessageKind::LocalPlayerRefusal, "01 01 03 07", DecodeRefusal::None},
+		{SimMessageKind::LocalPlayerRefusal, "01 01 03", DecodeRefusal::Truncated},
+		{SimMessageKind::LocalPlayerRefusal, "01 01 03 05 00", DecodeRefusal::Overlong},
+	}};
+
+	for (const LocalCase& localCase : cases)
+	{
+		CAPTURE(std::string(localCase.body));
+		const std::vector<uint8_t> body = hex(localCase.body);
+		std::array<std::byte, 16> out{};
+		const size_t used = localCase.kind == SimMessageKind::LocalPlayerRequest
+			? simEnvelope::writeLocalPlayerRequest(out, toBytes(body))
+			: simEnvelope::writeLocalPlayerRefusal(out, toBytes(body));
+		REQUIRE(used == body.size() + 2u);
+		std::vector<uint8_t> expected = {0x02u, static_cast<uint8_t>(localCase.kind)};
+		expected.insert(expected.end(), body.begin(), body.end());
+		CHECK(toU8(std::span<const std::byte>(out.data(), used)) == expected);
+
+		const Route route = routeOf(localCase.kind);
+		const Decoded decoded = decodeAll(route.lane, route.direction, expected);
+		CHECK(decoded.refusal == localCase.envelopeVerdict);
+		CHECK(decoded.kind == localCase.kind);
+		if (localCase.envelopeVerdict == DecodeRefusal::None)
+			CHECK(decoded.body == body);
+		else
+			CHECK(decoded.body.empty());
+	}
+	CHECK(hex(kJoinHex) == hex("02 0B  01 01 01"));
+	CHECK(hex(kLeaveHex) == hex("02 0B  01 02 02"));
+	CHECK(hex(kLocalRefusalHex) == hex("02 0C  01 01 03 05"));
+
+	CHECK(decodeAll(SimLane::Control, kUp, hex("02 0B")).refusal == DecodeRefusal::Truncated);
+	CHECK(decodeAll(SimLane::Control, kDown, hex("02 0C")).refusal == DecodeRefusal::Truncated);
+
+	std::array<std::byte, 4> small{};
+	CHECK(simEnvelope::writeLocalPlayerRequest(small, toBytes(hex("01 01 01"))) == 0u);
+	CHECK(simEnvelope::writeLocalPlayerRefusal(small, toBytes(hex("01 01 03 05"))) == 0u);
+	CHECK(toU8(small) == std::vector<uint8_t>(4u, 0x00u));
+	std::array<std::byte, 16> roomy{};
+	CHECK(simEnvelope::writeLocalPlayerRequest(roomy, {}) == 0u);
+	CHECK(simEnvelope::writeLocalPlayerRefusal(roomy, {}) == 0u);
+}
+
+TEST_CASE("SimEnvelope.TheLocalPlayerKindsAreWrongLaneOffTheirControlRouteAndVersion1IsRefused", "[WireFormat]")
+{
+	const std::vector<uint8_t> request = hex(kJoinHex);
+	const std::vector<uint8_t> refusal = hex(kLocalRefusalHex);
+	size_t wrong = 0u;
+	for (size_t laneIndex = 0u; laneIndex < kSimLaneCount; ++laneIndex)
+	{
+		const SimLane lane = static_cast<SimLane>(laneIndex);
+		for (const SimDirection direction : {kUp, kDown})
+		{
+			const int directionNumber = static_cast<int>(direction);
+			CAPTURE(laneIndex, directionNumber);
+			const bool requestRoute = lane == SimLane::Control && direction == kUp;
+			const bool refusalRoute = lane == SimLane::Control && direction == kDown;
+			const Decoded requestDecoded = decodeAll(lane, direction, request);
+			const Decoded refusalDecoded = decodeAll(lane, direction, refusal);
+			CHECK(requestDecoded.refusal == (requestRoute ? DecodeRefusal::None : DecodeRefusal::WrongLane));
+			CHECK(refusalDecoded.refusal == (refusalRoute ? DecodeRefusal::None : DecodeRefusal::WrongLane));
+			CHECK(requestDecoded.kind == SimMessageKind::LocalPlayerRequest);
+			CHECK(refusalDecoded.kind == SimMessageKind::LocalPlayerRefusal);
+			wrong += (requestRoute ? 0u : 1u) + (refusalRoute ? 0u : 1u);
+		}
+	}
+	CHECK(wrong == 2u * (2u * kSimLaneCount - 1u));
+	CHECK(decodeAll(SimLane::SimInput, kUp, request).refusal == DecodeRefusal::WrongLane);
+	CHECK(decodeAll(SimLane::Control, kDown, request).refusal == DecodeRefusal::WrongLane);
+	CHECK(decodeAll(SimLane::Control, kUp, refusal).refusal == DecodeRefusal::WrongLane);
+
+	CHECK(decodeAll(SimLane::Control, kUp, hex("01 0B 01 01 01")).refusal == DecodeRefusal::Version);
+	CHECK(decodeAll(SimLane::Control, kDown, hex("01 0C 01 01 03 05")).refusal == DecodeRefusal::Version);
 }
 
 TEST_CASE("SimEnvelope.EveryProperPrefixOfEveryGoldenVectorIsTruncated", "[WireFormat]")
 {
 	std::vector<GoldenVector> vectors = goldenVectors();
 
-	std::vector<uint8_t> brawlerSet = {0x01u, 0x01u, 0x04u};
+	std::vector<uint8_t> brawlerSet = {0x02u, 0x01u, 0x04u};
 	for (uint8_t player = 1u; player <= 4u; ++player)
 	{
 		brawlerSet.push_back(player);
@@ -500,27 +599,28 @@ TEST_CASE("SimEnvelope.EveryProperPrefixOfEveryGoldenVectorIsTruncated", "[WireF
 		++prefixes;
 	}
 	CHECK(brawlerFailures == 0u);
-	CHECK(prefixes == 1391u + 12u + 27u + 16u + 6u + 13u + 9u + 8u + 3u + 3u);
+	CHECK(prefixes == 1391u + 12u + 27u + 16u + 6u + 13u + 9u + 8u + 3u + 3u + 5u + 5u + 6u);
 }
 
 TEST_CASE("SimEnvelope.EachRefusalKindHasACase", "[WireFormat]")
 {
-	CHECK(decodeAll(SimLane::SimClock, kDown, hex("02 04 78 56 34 12")).refusal == DecodeRefusal::Version);
+	CHECK(decodeAll(SimLane::SimClock, kDown, hex("01 04 78 56 34 12")).refusal == DecodeRefusal::Version);
+	CHECK(decodeAll(SimLane::SimClock, kDown, hex("03 04 78 56 34 12")).refusal == DecodeRefusal::Version);
 	CHECK(decodeAll(SimLane::SimClock, kDown, hex("00 04 78 56 34 12")).refusal == DecodeRefusal::Version);
-	CHECK(decodeAll(SimLane::SimClock, kDown, hex("01 0B 78 56 34 12")).refusal == DecodeRefusal::Kind);
-	CHECK(decodeAll(SimLane::SimClock, kDown, hex("01 00 78 56 34 12")).refusal == DecodeRefusal::Kind);
+	CHECK(decodeAll(SimLane::SimClock, kDown, hex("02 0D 78 56 34 12")).refusal == DecodeRefusal::Kind);
+	CHECK(decodeAll(SimLane::SimClock, kDown, hex("02 00 78 56 34 12")).refusal == DecodeRefusal::Kind);
 	CHECK(decodeAll(SimLane::SimState, kDown, hex(kClockHex)).refusal == DecodeRefusal::WrongLane);
-	CHECK(decodeAll(SimLane::SimClock, kDown, hex("01 04 78 56 34")).refusal == DecodeRefusal::Truncated);
-	CHECK(decodeAll(SimLane::SimClock, kDown, hex("01 04 78 56 34 12 00")).refusal == DecodeRefusal::Overlong);
-	CHECK(decodeAll(SimLane::Control, kDown, hex("01 08 06 00")).refusal == DecodeRefusal::Overlong);
-	CHECK(decodeAll(SimLane::SimRelay, kDown, hex("01 02 00  03 01 20 00 00 00 02 CC DD")).refusal == DecodeRefusal::SimIdZero);
-	CHECK(decodeAll(SimLane::SimState, kDown, hex("01 03 00 0F  30 00 00 00 2F 00 00 00 01 02 03 04")).refusal
+	CHECK(decodeAll(SimLane::SimClock, kDown, hex("02 04 78 56 34")).refusal == DecodeRefusal::Truncated);
+	CHECK(decodeAll(SimLane::SimClock, kDown, hex("02 04 78 56 34 12 00")).refusal == DecodeRefusal::Overlong);
+	CHECK(decodeAll(SimLane::Control, kDown, hex("02 08 06 00")).refusal == DecodeRefusal::Overlong);
+	CHECK(decodeAll(SimLane::SimRelay, kDown, hex("02 02 00  03 01 20 00 00 00 02 CC DD")).refusal == DecodeRefusal::SimIdZero);
+	CHECK(decodeAll(SimLane::SimState, kDown, hex("02 03 00 0F  30 00 00 00 2F 00 00 00 01 02 03 04")).refusal
 		== DecodeRefusal::SimIdZero);
-	CHECK(decodeAll(SimLane::SimInput, kUp, hex("01 01 01  00 03 01 10 00 00 00 AA BB")).refusal == DecodeRefusal::SimIdZero);
-	CHECK(decodeAll(SimLane::SimInput, kUp, hex("01 01 00")).refusal == DecodeRefusal::CountZero);
-	CHECK(decodeAll(SimLane::SimInput, kUp, hex("01 01 09  03 03 01 10 00 00 00 AA BB")).refusal == DecodeRefusal::CountOverMax);
-	CHECK(decodeAll(SimLane::SimInput, kUp, hex("01 01 01  03 03 09 10 00 00 00 AA BB")).refusal == DecodeRefusal::CountOverMax);
-	CHECK(decodeAll(SimLane::SimRelay, kDown, hex("01 02 04  03 09 20 00 00 00 02 CC DD")).refusal == DecodeRefusal::CountOverMax);
+	CHECK(decodeAll(SimLane::SimInput, kUp, hex("02 01 01  00 03 01 10 00 00 00 AA BB")).refusal == DecodeRefusal::SimIdZero);
+	CHECK(decodeAll(SimLane::SimInput, kUp, hex("02 01 00")).refusal == DecodeRefusal::CountZero);
+	CHECK(decodeAll(SimLane::SimInput, kUp, hex("02 01 09  03 03 01 10 00 00 00 AA BB")).refusal == DecodeRefusal::CountOverMax);
+	CHECK(decodeAll(SimLane::SimInput, kUp, hex("02 01 01  03 03 09 10 00 00 00 AA BB")).refusal == DecodeRefusal::CountOverMax);
+	CHECK(decodeAll(SimLane::SimRelay, kDown, hex("02 02 04  03 09 20 00 00 00 02 CC DD")).refusal == DecodeRefusal::CountOverMax);
 	CHECK(decodeAll(SimLane::SimInput, kUp, hex(std::string(kSetHex) + " 00")).refusal == DecodeRefusal::Overlong);
 	CHECK(decodeAll(SimLane::SimRelay, kDown, hex(std::string(kRingHex) + " 00")).refusal == DecodeRefusal::Overlong);
 	CHECK(decodeAll(SimLane::SimState, kDown, hex(std::string(kCorrectionHex) + " 00")).refusal == DecodeRefusal::Overlong);
@@ -530,29 +630,29 @@ TEST_CASE("SimEnvelope.EachRefusalKindHasACase", "[WireFormat]")
 
 TEST_CASE("SimEnvelope.InnerVersionMismatchesPassThroughToTheirLatches", "[WireFormat]")
 {
-	const Decoded correction = decodeAll(SimLane::SimState, kDown, hex("01 03 02 0E  AA BB CC"));
+	const Decoded correction = decodeAll(SimLane::SimState, kDown, hex("02 03 02 0E  AA BB CC"));
 	REQUIRE(correction.refusal == DecodeRefusal::None);
 	CHECK(correction.simId == 2u);
 	CHECK(correction.corrVersion == 0x0Eu);
 	CHECK(correction.tick == 0u);
 	CHECK(correction.body == hex("AA BB CC"));
-	CHECK(decodeAll(SimLane::SimState, kDown, hex("01 03 02 0E")).refusal == DecodeRefusal::None);
+	CHECK(decodeAll(SimLane::SimState, kDown, hex("02 03 02 0E")).refusal == DecodeRefusal::None);
 
-	const Decoded ring = decodeAll(SimLane::SimRelay, kDown, hex("01 02 04  02 05 01"));
+	const Decoded ring = decodeAll(SimLane::SimRelay, kDown, hex("02 02 04  02 05 01"));
 	REQUIRE(ring.refusal == DecodeRefusal::None);
 	CHECK(ring.simId == 4u);
 	CHECK(ring.count == 0u);
 	CHECK(ring.body == hex("02 05 01"));
 
-	CHECK(decodeAll(SimLane::SimInput, kUp, hex("01 01 01  03 02 01 10 00 00 00 AA BB")).refusal == DecodeRefusal::Version);
+	CHECK(decodeAll(SimLane::SimInput, kUp, hex("02 01 01  03 02 01 10 00 00 00 AA BB")).refusal == DecodeRefusal::Version);
 
-	std::vector<uint8_t> longCorrection = hex("01 03 02 0E");
+	std::vector<uint8_t> longCorrection = hex("02 03 02 0E");
 	longCorrection.resize(4u + CorrectionStateBuffer::kBufferBytes, 0x11u);
 	CHECK(decodeAll(SimLane::SimState, kDown, longCorrection).refusal == DecodeRefusal::None);
 	longCorrection.push_back(0x11u);
 	CHECK(decodeAll(SimLane::SimState, kDown, longCorrection).refusal == DecodeRefusal::Overlong);
 
-	std::vector<uint8_t> longRing = hex("01 02 04 02");
+	std::vector<uint8_t> longRing = hex("02 02 04 02");
 	longRing.resize(3u + relayedInputRing::kMaxWireBytes, 0x22u);
 	CHECK(decodeAll(SimLane::SimRelay, kDown, longRing).refusal == DecodeRefusal::None);
 	longRing.push_back(0x22u);
@@ -599,8 +699,8 @@ TEST_CASE("SimEnvelope.AKindOffItsLaneOrDirectionIsWrongLane", "[WireFormat]")
 			}
 		}
 	}
-	CHECK(combinations == 100u);
-	CHECK(legal == 10u);
+	CHECK(combinations == 120u);
+	CHECK(legal == 12u);
 }
 
 TEST_CASE("SimEnvelope.AFourBundleSetOfTheBrawlerStrideRoundTripsAndACountOf9IsOverMax", "[WireFormat]")
