@@ -38,6 +38,8 @@ StaticWorldDescription staticArenaWithEveryShape()
     description.shapes.push_back(describeStaticShape(StaticTriangleMesh{ { glm::vec3(0.f, 0.f, -0.f), glm::vec3(0.f, 0.f, -0.1f),
         glm::vec3(0.1f, 0.f, -0.f), glm::vec3(0.1f, 0.f, -0.1f) }, { 0, 2, 1, 2, 3, 1 } }, 4));
     description.shapes.push_back(describeStaticShape(StaticBox{ glm::vec3(0.02f, 0.03f, 0.01f) }, 5));
+    description.shapes.push_back(describeStaticShape(StaticHeightField{ 3, 0.5f, { 0.f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f },
+        { 0, 0, 0, 0, 1, 0, 0, 0, 0 }, { 7, 7, 7, 7 } }, 6));
     return description;
 }
 
@@ -72,11 +74,19 @@ void requireSameStaticDescriptor(const StaticShapeDescriptor& received, const St
         {
             CHECK(receivedShape.points == sentShape.points);
         }
-        else
+        else if constexpr (std::is_same_v<Shape, StaticTriangleMesh>)
         {
-            static_assert(std::is_same_v<Shape, StaticTriangleMesh>, "a new StaticShape alternative needs a round-trip arm");
             CHECK(receivedShape.vertices == sentShape.vertices);
             CHECK(receivedShape.indices == sentShape.indices);
+        }
+        else
+        {
+            static_assert(std::is_same_v<Shape, StaticHeightField>, "a new StaticShape alternative needs a round-trip arm");
+            CHECK(receivedShape.samplesPerSide == sentShape.samplesPerSide);
+            CHECK(receivedShape.spacing == sentShape.spacing);
+            CHECK(receivedShape.heights == sentShape.heights);
+            CHECK(receivedShape.holes == sentShape.holes);
+            CHECK(receivedShape.surfaceTags == sentShape.surfaceTags);
         }
     }, sent.shape);
 }
@@ -103,17 +113,29 @@ TEST_CASE("StaticGeometry descriptors round-trip through a StaticWorldBuilder in
     CHECK(report.countOf<StaticCapsule>() == 1);
     CHECK(report.countOf<StaticConvexHull>() == 1);
     CHECK(report.countOf<StaticTriangleMesh>() == 1);
+    CHECK(report.countOf<StaticHeightField>() == 1);
 }
 
 TEST_CASE("StaticGeometry holds exactly the five M1 shapes in a fixed order", "[StaticGeometry]")
 {
-    STATIC_REQUIRE(kStaticShapeTypeCount == 5);
     STATIC_REQUIRE(kStaticShapeIndex<StaticBox> == 0);
     STATIC_REQUIRE(kStaticShapeIndex<StaticSphere> == 1);
     STATIC_REQUIRE(kStaticShapeIndex<StaticCapsule> == 2);
     STATIC_REQUIRE(kStaticShapeIndex<StaticConvexHull> == 3);
     STATIC_REQUIRE(kStaticShapeIndex<StaticTriangleMesh> == 4);
     STATIC_REQUIRE(std::tuple_size_v<decltype(StaticWorldBuildReport{}.shapeCountByType)> == kStaticShapeTypeCount);
+}
+
+TEST_CASE("StaticGeometry appends the height field as the sixth and last shape", "[StaticGeometry]")
+{
+    STATIC_REQUIRE(kStaticShapeTypeCount == 6);
+    STATIC_REQUIRE(kStaticShapeIndex<StaticHeightField> == 5);
+    const StaticHeightField field;
+    CHECK(field.samplesPerSide == 0u);
+    CHECK(field.spacing == 0.f);
+    CHECK(field.heights.empty());
+    CHECK(field.holes.empty());
+    CHECK(field.surfaceTags.empty());
 }
 
 TEST_CASE("StaticGeometry a default descriptor is an identity-placed box in no category that blocks nothing", "[StaticGeometry]")
