@@ -13,7 +13,9 @@
 #include <cmath>
 #include <cstdint>
 #include <random>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -64,28 +66,43 @@ namespace
         return staticStreamConfig(staticStreamGuard(brawlerLikeInputs()), 90.5096664f, 64.f, 22u);
     }
 
+    const StaticBatchGrid kWalkGrid{ 0.f, 0.f, 64.f, -50.f, 50.f };
+
+    enum class WalkMode { StopAtFirstCollision, Whole };
+
     struct WalkFromSpawn
     {
         float lastCleanDistance = 0.f;
         float firstCollisionDistance = -1.f;
         std::vector<StaticStreamCollision> collisions;
         uint32_t counted = 0u;
+        uint32_t collisionTicks = 0u;
+        uint32_t guardMisses = 0u;
     };
 
-    WalkFromSpawn walkFromSpawnTarget(const StaticStreamConfig& config, glm::vec3 spawn, glm::vec3 velocity, uint32_t maxTicks)
+    template <StaticGridSlots Slots>
+    WalkFromSpawn walkFromSpawnTarget(const StaticStreamConfig& config, glm::vec3 spawn, glm::vec3 velocity, uint32_t maxTicks,
+        const Slots& slots, WalkMode mode)
     {
-        const StaticBatchGrid grid{ 0.f, 0.f, 64.f, -50.f, 50.f };
-        const GridSlotAssigner slots{ 8u, 0u };
         const std::vector<glm::vec3> targets{ spawn };
         std::vector<glm::vec3> bodies{ spawn };
         StaticStreamPolicy policy(config, 22u);
         WalkFromSpawn walk;
+        if (mode == WalkMode::Whole)
+        {
+            const StaticStreamPlan start = policy.plan(0u, {}, targets,
+                gridBatchesNear(kWalkGrid, slots, targets, config.loadRadiusMetres));
+            for (const StaticStreamBatch& added : start.add)
+            {
+                policy.recordAdded(added, 0u);
+            }
+        }
         for (uint32_t tick = 0u; tick < maxTicks; ++tick)
         {
             std::vector<glm::vec3> points = bodies;
             points.insert(points.end(), targets.begin(), targets.end());
             const StaticStreamPlan plan = policy.plan(tick, bodies, targets,
-                gridBatchesNear(grid, slots, points, config.loadRadiusMetres));
+                gridBatchesNear(kWalkGrid, slots, points, config.loadRadiusMetres));
             for (const StaticStreamBatch& removed : plan.remove)
             {
                 policy.recordRemoved(removed);
@@ -97,15 +114,93 @@ namespace
             const float distance = glm::length(bodies[0] - spawn);
             if (!plan.collisions.empty())
             {
-                walk.firstCollisionDistance = distance;
-                walk.collisions = plan.collisions;
-                walk.counted = policy.counts().collisions;
-                return walk;
+                if (mode == WalkMode::StopAtFirstCollision)
+                {
+                    walk.firstCollisionDistance = distance;
+                    walk.collisions = plan.collisions;
+                    walk.counted = policy.counts().collisions;
+                    return walk;
+                }
+                if (walk.collisionTicks == 0u)
+                {
+                    walk.firstCollisionDistance = distance;
+                    walk.collisions = plan.collisions;
+                }
+                ++walk.collisionTicks;
             }
-            walk.lastCleanDistance = distance;
+            else if (walk.collisionTicks == 0u)
+            {
+                walk.lastCleanDistance = distance;
+            }
+            if (mode == WalkMode::Whole)
+            {
+                const std::vector<glm::vec3> body{ bodies[0] };
+                const std::vector<StaticStreamBatch> nearBody = gridBatchesNear(kWalkGrid, slots, body, config.guardMetres);
+                const bool missing = std::any_of(nearBody.begin(), nearBody.end(), [&policy](const StaticStreamBatch& batch)
+                {
+                    return std::none_of(policy.loaded().begin(), policy.loaded().end(),
+                        [&batch](const StaticStreamLoaded& entry) { return entry.batch.key == batch.key; });
+                });
+                walk.guardMisses += missing ? 1u : 0u;
+            }
             bodies[0] += velocity * (1.f / 60.f);
         }
+        walk.counted = policy.counts().collisions;
         return walk;
+    }
+
+    std::vector<StaticBatchKey> reservedSlotsTestKeys(const ReservedGridSlotAssigner& assigner)
+    {
+        return std::vector<StaticBatchKey>(assigner.reserved().begin(), assigner.reserved().end());
+    }
+
+    std::vector<StaticBatchKey> reservedSlotsTestHeldByWanted(const StaticBatchGrid& grid, std::span<const glm::vec3> targets,
+        float radiusMetres)
+    {
+        const GridSlotAssigner probeSlots{ 64u, 0u };
+        const int32_t padding = static_cast<int32_t>(std::ceil(radiusMetres / grid.cellMetres)) + 3;
+        std::vector<StaticStreamLoaded> loaded;
+        for (const glm::vec3& target : targets)
+        {
+            const int32_t centreX = static_cast<int32_t>(std::floor((target.x - grid.originX) / grid.cellMetres));
+            const int32_t centreZ = static_cast<int32_t>(std::floor((target.z - grid.originZ) / grid.cellMetres));
+            for (int32_t cz = centreZ - padding; cz <= centreZ + padding; ++cz)
+            {
+                for (int32_t cx = centreX - padding; cx <= centreX + padding; ++cx)
+                {
+                    const StaticStreamBatch batch = grid.batch(cx, cz, probeSlots);
+                    if (std::none_of(loaded.begin(), loaded.end(), [&batch](const StaticStreamLoaded& entry) { return entry.batch == batch; }))
+                    {
+                        loaded.push_back(StaticStreamLoaded{ batch, 0u });
+                    }
+                }
+            }
+        }
+        std::vector<uint32_t> probeSlotsUsed;
+        for (const StaticStreamLoaded& entry : loaded)
+        {
+            probeSlotsUsed.push_back(entry.batch.slot);
+        }
+        std::sort(probeSlotsUsed.begin(), probeSlotsUsed.end());
+        REQUIRE(std::adjacent_find(probeSlotsUsed.begin(), probeSlotsUsed.end()) == probeSlotsUsed.end());
+
+        StaticStreamConfig config;
+        config.guardMetres = 1.f;
+        config.loadRadiusMetres = 2.f;
+        config.evictRadiusMetres = 3.f;
+        config.evictDelayTicks = 1u;
+        config.teleportTargetRadiusMetres = radiusMetres;
+        const StaticStreamPlan plan = staticStream::wanted(config, 1u, {}, targets, {}, loaded);
+        std::vector<StaticBatchKey> held;
+        for (const StaticStreamLoaded& entry : loaded)
+        {
+            if (std::none_of(plan.remove.begin(), plan.remove.end(), [&entry](const StaticStreamBatch& removed) { return removed.key == entry.batch.key; }))
+            {
+                held.push_back(entry.batch.key);
+            }
+        }
+        std::sort(held.begin(), held.end());
+        return held;
     }
 
     bool contains(const std::vector<StaticStreamBatch>& batches, const StaticStreamBatch& batch)
@@ -423,6 +518,32 @@ TEST_CASE("StaticStreamPolicy.Collision.TwoGridCellsKApartShareASlotAndTheFarthe
     CHECK(plan.collisions[0].holder == cell2.key);
 }
 
+TEST_CASE("StaticStreamPolicy.Collision.TwoGridCellsKApartStillCollideWithReservedSlotsWhenNeitherIsReserved", "[StaticGeometry]")
+{
+    const StaticBatchGrid grid{ 0.f, 0.f, 64.f, -50.f, 50.f };
+    const std::vector<glm::vec3> targets{ glm::vec3(96.f, 0.f, 672.f) };
+    const ReservedGridSlotAssigner slots = reserveGridSlots(grid, GridSlotAssigner{ 2u, 0u }, targets,
+        smallConfig().teleportTargetRadiusMetres);
+    REQUIRE(reservedSlotsTestKeys(slots) == std::vector<StaticBatchKey>{ gridBatchKey(1, 10) });
+    CHECK(slots.slotCount() == 5u);
+    const StaticStreamBatch cell0 = grid.batch(0, 0, slots);
+    const StaticStreamBatch cell2 = grid.batch(2, 0, slots);
+    REQUIRE(cell0.slot == cell2.slot);
+    CHECK(cell0.slot == GridSlotAssigner{ 2u, 0u }.slotOf(0, 0));
+    const std::vector<glm::vec3> bodies{ glm::vec3(-30.f, 0.f, 32.f), glm::vec3(200.f, 0.f, 32.f) };
+    const std::vector<StaticStreamBatch> candidates{ cell0, cell2 };
+    const StaticStreamPlan plan = staticStream::wanted(smallConfig(), 50u, bodies, targets, candidates, {});
+    REQUIRE(plan.add.size() == 1u);
+    CHECK(plan.add[0] == cell2);
+    REQUIRE(plan.collisions.size() == 1u);
+    CHECK(plan.collisions[0].refused == cell0);
+    CHECK(plan.collisions[0].holder == cell2.key);
+
+    StaticStreamPolicy policy(smallConfig(), 22u);
+    CHECK(policy.plan(50u, bodies, targets, candidates) == plan);
+    CHECK(policy.counts().collisions == 1u);
+}
+
 TEST_CASE("StaticStreamPolicy.Slots.GridSlotsAreTheMathematicalModAndKeyedSlotsArePinned", "[StaticGeometry]")
 {
     const GridSlotAssigner grid{ 8u, 0u };
@@ -442,6 +563,127 @@ TEST_CASE("StaticStreamPolicy.Slots.GridSlotsAreTheMathematicalModAndKeyedSlotsA
     CHECK(keyed.slotOf(StaticBatchKey{ 0u }) == 64u);
     CHECK(keyed.slotOf(StaticBatchKey{ 1u }) == 64u + static_cast<uint32_t>(0x5692161d100b05e5ull % 16u));
     CHECK(keyed.slotOf(gridBatchKey(1, 2)) == 64u + static_cast<uint32_t>(0xf2c6924e7dfed23eull % 16u));
+}
+
+TEST_CASE("StaticStreamPolicy.Slots.ATargetOnACellCornerReservesTheTwelveCellsItCanHold", "[StaticGeometry]")
+{
+    const StaticBatchGrid grid{ 0.f, 0.f, 64.f, -50.f, 50.f };
+    const std::vector<glm::vec3> targets{ glm::vec3(0.f, 0.f, 0.f) };
+    const ReservedGridSlotAssigner slots = reserveGridSlots(grid, GridSlotAssigner{ 8u, 0u }, targets, 64.f);
+    const std::vector<std::pair<int32_t, int32_t>> cells{ { -2, -1 }, { -2, 0 }, { -1, -2 }, { -1, -1 }, { -1, 0 }, { -1, 1 },
+        { 0, -2 }, { 0, -1 }, { 0, 0 }, { 0, 1 }, { 1, -1 }, { 1, 0 } };
+    std::vector<StaticBatchKey> expected;
+    for (const auto& [cx, cz] : cells)
+    {
+        expected.push_back(gridBatchKey(cx, cz));
+    }
+    std::sort(expected.begin(), expected.end());
+    REQUIRE(slots.reserved().size() == 12u);
+    CHECK(reservedSlotsTestKeys(slots) == expected);
+    CHECK(std::adjacent_find(slots.reserved().begin(), slots.reserved().end(),
+        [](StaticBatchKey a, StaticBatchKey b) { return !(a < b); }) == slots.reserved().end());
+    for (std::size_t index = 0u; index < slots.reserved().size(); ++index)
+    {
+        const StaticBatchKey key = slots.reserved()[index];
+        CHECK(slots.slotOf(gridBatchX(key), gridBatchZ(key)) == 64u + static_cast<uint32_t>(index));
+    }
+    for (const auto& [cx, cz] : cells)
+    {
+        CHECK(slots.slotOf(gridBatchKey(cx, cz)) == slots.slotOf(cx, cz));
+        CHECK(slots.slotOf(cx, cz) >= 64u);
+        CHECK(slots.slotOf(cx, cz) < 76u);
+    }
+    CHECK(slots.grid().k == 8u);
+    CHECK(slots.grid().firstSlot == 0u);
+    CHECK(slots.slotCount() == 76u);
+    CHECK(slots.slotOf(7, 0) == 7u);
+
+    const ReservedGridSlotAssigner offset = reserveGridSlots(grid, GridSlotAssigner{ 8u, 100u }, targets, 64.f);
+    CHECK(reservedSlotsTestKeys(offset) == expected);
+    for (std::size_t index = 0u; index < offset.reserved().size(); ++index)
+    {
+        const StaticBatchKey key = offset.reserved()[index];
+        CHECK(offset.slotOf(key) == 164u + static_cast<uint32_t>(index));
+    }
+    CHECK(offset.slotCount() == 76u);
+    CHECK(offset.slotOf(7, 0) == 107u);
+}
+
+TEST_CASE("StaticStreamPolicy.Slots.TheReservedSetIsExactlyWhatWantedHoldsForTheTargets", "[StaticGeometry]")
+{
+    const StaticBatchGrid grid{ 0.f, 0.f, 64.f, -50.f, 50.f };
+    const std::vector<glm::vec3> all{ glm::vec3(0.f, 0.f, 0.f), glm::vec3(32.f, 0.f, 32.f), glm::vec3(37.5f, 0.f, -12.25f),
+        glm::vec3(37.5f, 60.f, -12.25f), glm::vec3(5.f, 200.f, 5.f), glm::vec3(32.f, 114.f, 32.f) };
+    uint32_t compared = 0u;
+    for (const float radius : { 64.f, 128.f })
+    {
+        std::vector<std::vector<glm::vec3>> sets;
+        for (const glm::vec3& target : all)
+        {
+            sets.push_back({ target });
+        }
+        sets.push_back(all);
+        for (const std::vector<glm::vec3>& targets : sets)
+        {
+            INFO("radius " << radius << ", " << targets.size() << " target(s), the first at (" << targets[0].x << ", " << targets[0].y
+                << ", " << targets[0].z << ")");
+            const ReservedGridSlotAssigner slots = reserveGridSlots(grid, GridSlotAssigner{ 8u, 0u }, targets, radius);
+            CHECK(reservedSlotsTestKeys(slots) == reservedSlotsTestHeldByWanted(grid, targets, radius));
+            ++compared;
+        }
+    }
+    CHECK(compared == 14u);
+
+    const auto countFor = [&grid](const glm::vec3& target, float radius)
+    {
+        const std::vector<glm::vec3> one{ target };
+        return reserveGridSlots(grid, GridSlotAssigner{ 8u, 0u }, one, radius).reserved().size();
+    };
+    CHECK(countFor(all[0], 64.f) == 12u);
+    CHECK(countFor(all[0], 128.f) == 24u);
+    CHECK(countFor(all[1], 64.f) == 9u);
+    CHECK(countFor(all[1], 128.f) == 21u);
+    CHECK(countFor(all[3], 64.f) == 8u);
+    CHECK(countFor(all[3], 128.f) == 23u);
+    CHECK(countFor(all[4], 64.f) == 0u);
+    CHECK(countFor(all[4], 128.f) == 0u);
+    CHECK(countFor(all[5], 64.f) == 1u);
+    const std::vector<glm::vec3> atTheBound{ all[5] };
+    CHECK(reservedSlotsTestKeys(reserveGridSlots(grid, GridSlotAssigner{ 8u, 0u }, atTheBound, 64.f))
+        == std::vector<StaticBatchKey>{ gridBatchKey(0, 0) });
+}
+
+TEST_CASE("StaticStreamPolicy.Slots.TheReservedAssignerIsTheSameForTargetsInAnyOrder", "[StaticGeometry]")
+{
+    const StaticBatchGrid grid{ 0.f, 0.f, 64.f, -50.f, 50.f };
+    const std::vector<glm::vec3> targets{ glm::vec3(0.f, 0.f, 0.f), glm::vec3(37.5f, 0.f, -12.25f), glm::vec3(100.f, 20.f, 90.f) };
+    const ReservedGridSlotAssigner reference = reserveGridSlots(grid, GridSlotAssigner{ 8u, 0u }, targets, 64.f);
+    REQUIRE(!reference.reserved().empty());
+    std::vector<std::size_t> order{ 0u, 1u, 2u };
+    uint32_t orders = 0u;
+    do
+    {
+        std::vector<glm::vec3> permuted;
+        for (const std::size_t index : order)
+        {
+            permuted.push_back(targets[index]);
+        }
+        const ReservedGridSlotAssigner built = reserveGridSlots(grid, GridSlotAssigner{ 8u, 0u }, permuted, 64.f);
+        INFO("order " << order[0] << order[1] << order[2]);
+        CHECK(reservedSlotsTestKeys(built) == reservedSlotsTestKeys(reference));
+        CHECK(built.slotCount() == reference.slotCount());
+        uint32_t differing = 0u;
+        for (int32_t cz = -4; cz <= 5; ++cz)
+        {
+            for (int32_t cx = -4; cx <= 5; ++cx)
+            {
+                differing += built.slotOf(cx, cz) != reference.slotOf(cx, cz) ? 1u : 0u;
+            }
+        }
+        CHECK(differing == 0u);
+        ++orders;
+    } while (std::next_permutation(order.begin(), order.end()));
+    CHECK(orders == 6u);
 }
 
 TEST_CASE("StaticStreamPolicy.Evict.ABatchLeavesOnlyBeyondTheEvictRadiusAndAfterTheEvictDelay", "[StaticGeometry]")
@@ -559,7 +801,8 @@ TEST_CASE("StaticStreamPolicy.Collision.ABodyWalkingFromItsSpawnTargetFirstColli
     const glm::vec3 spawn(32.f, 0.f, 32.f);
     const float step = 8.f / 60.f;
     const float expected = 7.f * 64.f - config.loadRadiusMetres - spawn.x;
-    const WalkFromSpawn walk = walkFromSpawnTarget(config, spawn, glm::vec3(8.f, 0.f, 0.f), 60u * 60u);
+    const WalkFromSpawn walk = walkFromSpawnTarget(config, spawn, glm::vec3(8.f, 0.f, 0.f), 60u * 60u, GridSlotAssigner{ 8u, 0u },
+        WalkMode::StopAtFirstCollision);
     INFO("expected " << expected << " last clean " << walk.lastCleanDistance << " first collision " << walk.firstCollisionDistance);
     CHECK(expected > 302.3f);
     CHECK(expected < 302.4f);
@@ -571,6 +814,34 @@ TEST_CASE("StaticStreamPolicy.Collision.ABodyWalkingFromItsSpawnTargetFirstColli
     CHECK(walk.collisions[0].refused.slot == 7u);
     CHECK(walk.collisions[0].holder == gridBatchKey(-1, 0));
     CHECK(walk.counted == 1u);
+}
+
+TEST_CASE("StaticStreamPolicy.Collision.ABodyWalkingPastTheImagesOfItsSpawnTargetsCellsIsNeverRefusedWithReservedSlots", "[StaticGeometry]")
+{
+    const StaticStreamConfig config = brawlerLikeConfig();
+    REQUIRE(config.teleportTargetRadiusMetres == 64.f);
+    const glm::vec3 spawn(32.f, 0.f, 32.f);
+    const std::vector<glm::vec3> targets{ spawn };
+    const ReservedGridSlotAssigner reserved = reserveGridSlots(kWalkGrid, GridSlotAssigner{ 8u, 0u }, targets,
+        config.teleportTargetRadiusMetres);
+    std::vector<StaticBatchKey> spawnCells;
+    for (int32_t cz = -1; cz <= 1; ++cz)
+    {
+        for (int32_t cx = -1; cx <= 1; ++cx)
+        {
+            spawnCells.push_back(gridBatchKey(cx, cz));
+        }
+    }
+    std::sort(spawnCells.begin(), spawnCells.end());
+    REQUIRE(reservedSlotsTestKeys(reserved) == spawnCells);
+
+    const WalkFromSpawn walk = walkFromSpawnTarget(config, spawn, glm::vec3(8.f, 0.f, 0.f), 5400u, reserved, WalkMode::Whole);
+    INFO("first collision " << walk.firstCollisionDistance << " last clean " << walk.lastCleanDistance << " collision ticks "
+        << walk.collisionTicks << " counted " << walk.counted << " guard misses " << walk.guardMisses);
+    CHECK(walk.lastCleanDistance > 719.f);
+    CHECK(walk.collisionTicks == 0u);
+    CHECK(walk.counted == 0u);
+    CHECK(walk.guardMisses == 0u);
 }
 
 TEST_CASE("StaticStreamPolicy.Toroidal.TheRemovalThatFreesASlotAndTheAddThatReusesItComeInOnePlan", "[StaticGeometry]")
