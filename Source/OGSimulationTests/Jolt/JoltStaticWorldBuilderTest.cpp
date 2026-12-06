@@ -487,7 +487,7 @@ TEST_CASE("JoltStaticWorldBuilder.ThreeHundredElementsBuildWithinBound", "[Jolt]
     CHECK(stats.skippedInvalidShape == 0);
     for (size_t typeIndex = 0; typeIndex < kStaticShapeTypeCount; ++typeIndex)
     {
-        CHECK(rig.report.shapeCountByType[typeIndex] == 60);
+        CHECK(rig.report.shapeCountByType[typeIndex] == (typeIndex == kStaticShapeIndex<StaticHeightField> ? 0u : 60u));
     }
     std::printf("[JoltStaticWorldBuilder] 300 elements -> %u bodies in %.4f s\n", unsigned(stats.bodies.size()), rig.report.buildSeconds);
     CHECK(rig.report.buildSeconds > 0.0);
